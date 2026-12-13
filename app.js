@@ -1,4 +1,3 @@
-
 // Mini App «Pila VPN». Данные (баланс, тарифы, подписки) бот передаёт в адресе, оплата и покупка остаются в боте.
 const tg = window.Telegram && Telegram.WebApp;
 const $ = (s, r = document) => r.querySelector(s);
@@ -13,33 +12,14 @@ const CLIENTS = { ios: ["Happ", "v2RayTun", "Hiddify"], android: ["Happ", "v2Ray
 const STEPS = ["Установите приложение из списка ниже.", "Нажмите «Подключить в Happ» или «Подключить в Incy», либо скопируйте ссылку.", "Если приложение не открылось: «+» → «Импорт из буфера обмена».", "Выберите сервер и включите подключение."];
 
 function load() {
-  const search = new URLSearchParams(location.search);
-  const hashQuery = location.hash.includes("?")
-    ? new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1))
-    : new URLSearchParams(location.hash.replace(/^#/, ""));
-
-  if (search.has("demo") || hashQuery.has("demo")) return demo();
-
-  const encoded = search.get("d") || hashQuery.get("d");
-  if (!encoded) return null;
-
+  const q = new URLSearchParams(location.search);
+  if (q.get("demo")) return demo();
   try {
-    let b = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    let b = q.get("d").replace(/-/g, "+").replace(/_/g, "/");
     b += "=".repeat((4 - (b.length % 4)) % 4);
-    const bytes = Uint8Array.from(atob(b), c => c.charCodeAt(0));
-    const data = JSON.parse(new TextDecoder("utf-8").decode(bytes));
-
-    if (!data || typeof data !== "object" || !Array.isArray(data.tariffs) || !Array.isArray(data.subs)) {
-      throw new Error("Некорректный формат данных кабинета");
-    }
-
-    return data;
-  } catch (e) {
-    console.error("Pila VPN: не удалось прочитать данные Mini App:", e);
-    return null;
-  }
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b), c => c.charCodeAt(0))));
+  } catch (e) { return null; }
 }
-
 function demo() {
   const t = Math.floor(Date.now() / 1000);
   return { v: 2, brand: "Pila VPN", support: "@support", t, bot: "your_bot", bal: 1101.5, top: { min: 50, max: 50000, amts: [100, 200, 500, 700] },
@@ -51,17 +31,15 @@ const S = load();
 let tab = "home", subIdx = 0;
 let plat = { ios: "ios", android: "android", tdesktop: "windows", macos: "macos" }[tg && tg.platform] || "android";
 
-function go(code) {
+function go(code) {  // открыть нужный экран бота: t.me/бот?start=go_<код>
   buzz();
   const url = `https://t.me/${S.bot}?start=go_${code}`;
   if (tg) { tg.openTelegramLink(url); setTimeout(() => tg.close(), 350); } else window.open(url, "_blank");
 }
-
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("on");
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 1800);
 }
-
 function sub() {
   const s = (S.subs || [])[subIdx] || null;
   if (!s) return { st: "none" };
@@ -69,7 +47,6 @@ function sub() {
   const st = !s.exp ? "off" : left > 18250 * 86400 ? "life" : left > 0 ? "on" : "off";
   return { ...s, st, days: Math.max(0, Math.floor(left / 86400)) };
 }
-
 const date = ts => new Date(ts * 1000).toLocaleDateString("ru-RU", { day: "2-digit", month: "long", year: "numeric" });
 const rub = n => `${nf.format(Math.round(n))} ₽`;
 
@@ -145,21 +122,16 @@ function copy(text) {
   else fallback();
   function fallback() { const a = document.createElement("textarea"); a.value = text; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e) { toast("Не получилось скопировать"); } a.remove(); }
 }
-
-function openApp(url) {
+function openApp(url) {  // схема приложения; если не открылось, ссылка остаётся в буфере
   copy((S.subs[subIdx] || {}).link || "");
   try { tg.openLink(url); } catch (e) { location.href = url; }
 }
 
 function render() {
-  if (!S) {
-    $("#view").innerHTML = `<div class="empty"><h3>Откройте кабинет из бота</h3>Нажмите «Личный кабинет» в меню бота.</div>`;
-    return;
-  }
+  if (!S) { $("#view").innerHTML = `<div class="empty"><h3>Откройте кабинет из бота</h3>Нажмите «Личный кабинет» в меню бота.</div>`; return; }
   $("#view").innerHTML = { home, plans, link }[tab]();
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
 }
-
 function setTab(t) { tab = t; buzz(); render(); scrollTo(0, 0); }
 
 document.addEventListener("click", e => {
