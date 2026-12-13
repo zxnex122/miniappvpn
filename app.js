@@ -9,7 +9,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const PLAT = { ios: "iPhone", android: "Android", windows: "Windows", macos: "macOS" };
 const APPS = { Happ: "https://www.happ.su", v2RayTun: "https://v2raytun.com", Hiddify: "https://hiddify.com" };
 const CLIENTS = { ios: ["Happ", "v2RayTun", "Hiddify"], android: ["Happ", "v2RayTun", "Hiddify"], windows: ["Happ", "Hiddify"], macos: ["Happ", "Hiddify"] };
-const STEPS = ["Установите приложение из списка ниже.", "Нажмите «Подключить в 1 клик» или скопируйте ссылку.", "Если приложение не открылось: «+» → «Импорт из буфера обмена».", "Выберите сервер и включите подключение."];
+const STEPS = ["Установите приложение из списка ниже.", "Нажмите «Подключить в Happ» или «Подключить в Incy», либо скопируйте ссылку.", "Если приложение не открылось: «+» → «Импорт из буфера обмена».", "Выберите сервер и включите подключение."];
 
 function load() {
   const q = new URLSearchParams(location.search);
@@ -87,12 +87,12 @@ function plans() {
 function link() {
   const subs = S.subs || [];
   if (!subs.length || !subs[subIdx].link) return head() + `<div class="empty card"><h3>Ссылки пока нет</h3>Оформите подписку, и она появится здесь.<button class="btn w" id="t-plans">Выбрать тариф</button></div>`;
-  const s = subs[subIdx], enc = encodeURIComponent(s.link);
+  const s = subs[subIdx];
   const pick = subs.length > 1 ? `<div class="seg">${subs.map((x, i) => `<button data-sub="${i}" class="${i === subIdx ? "on" : ""}">${esc(x.title)}</button>`).join("")}</div>` : "";
   const seg = `<div class="seg">${Object.keys(PLAT).map(k => `<button data-plat="${k}" class="${k === plat ? "on" : ""}">${PLAT[k]}</button>`).join("")}</div>`;
   return head() + `<h2>Подключение</h2>${pick}<section class="card"><div class="link">${esc(s.link)}</div>
-    <div class="two"><button class="btn alt" id="copy">Скопировать ссылку</button><button class="btn" data-open="happ://add/${esc(s.link)}">Подключить в 1 клик</button></div>
-    <button class="btn alt w" data-open="v2raytun://import/${enc}">Открыть в v2RayTun</button></section>
+    <div class="two"><button class="btn" data-open="happ://add/${esc(s.link)}">Подключить в Happ</button><button class="btn" data-open="incy://add/${esc(s.link)}">Подключить в Incy</button></div>
+    <button class="btn alt w" id="copy">Скопировать ссылку</button></section>
     ${seg}<section class="card"><ol>${STEPS.map(x => `<li>${x}</li>`).join("")}</ol>
     <div class="apps">${CLIENTS[plat].map(n => `<a href="${APPS[n]}" target="_blank">${n}</a>`).join("")}</div></section>`;
 }
