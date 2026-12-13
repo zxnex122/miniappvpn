@@ -4079,7 +4079,7 @@ from telebot import types
 
 import panel
 import shop
-from app import BRAND, KB, HOME, support_contact, answer, bot, cb, conf, data, edit, event, log, now, rate_ok, send, setting
+from app import BRAND, KB, HOME, support_contact, answer, cb, conf, data, edit, event, log, now, rate_ok, send, setting
 
 MINIAPP_URL = str(conf("MINIAPP_URL", "")).strip()
 
@@ -4096,18 +4096,6 @@ def _title(uid, n):
     m = shop.sub_meta(uid, n)
     t = shop.tariff(m.get("key")) if m.get("key") else None
     return f"№{n}" + (f" · {t['name']}" if t else "")
-
-
-_BOT = {"v": ""}
-
-
-def bot_name():
-    if not _BOT["v"]:
-        try:
-            _BOT["v"] = bot.get_me().username
-        except Exception:  # noqa: BLE001
-            return ""
-    return _BOT["v"]
 
 
 def build_payload(uid):
@@ -4127,17 +4115,21 @@ def build_payload(uid):
             item["exp"] = data["exp_cache"].get(f"{uid}_{n}")
         subs.append(item)
     tariffs = []
+    for t in shop.catalog():
+        if t.get("hidden") or t.get("order") or t.get("topup"):
+            continue
+        tariffs.append({"k": t["key"], "n": t["name"], "d": t["days"],
+                        "p": shop.price_rub(uid, t["key"]), "p0": t["price"],
+                        "s": shop.price_stars(uid, t["key"])})
+    from app import bot
     try:
-        for t in shop.catalog():
-            k = t["key"]
-            tariffs.append({"k": k, "n": t["name"], "d": t["days"], "p": shop.price_rub(uid, k), "p0": t["price"],
-                            "s": shop.price_stars(uid, k)})
-    except Exception as e:  # тарифы не собрались: страница покажет пустой список
-        log.warning("miniapp tariffs: %r", e)
-    top = {"min": shop.TOPUP_MIN, "max": shop.TOPUP_MAX,
-           "amts": [a for a in shop.TOPUP_AMOUNTS if shop.TOPUP_MIN <= a <= shop.TOPUP_MAX][:6]}
-    return {"v": 2, "brand": BRAND, "support": str(support_contact() or ""), "t": int(now()), "bot": bot_name(),
-            "bal": shop.balance(uid), "top": top, "tariffs": tariffs[:8], "subs": subs}
+        bot_name = bot.get_me().username or ""
+    except Exception:
+        bot_name = ""
+    return {"v": 2, "brand": BRAND, "support": str(support_contact() or ""),
+            "bot": bot_name, "t": int(now()), "bal": shop.balance(uid),
+            "top": {"min": shop.TOPUP_MIN, "max": shop.TOPUP_MAX, "amts": shop.TOPUP_AMOUNTS},
+            "tariffs": tariffs, "subs": subs}
 
 
 def build_url(payload):
@@ -4167,7 +4159,6 @@ def open_app(call):
         p = build_payload(uid)
         for s in p["subs"]:
             s["link"] = None
-        p["tariffs"] = p["tariffs"][:4]
         url = build_url(p)
     btn = types.InlineKeyboardButton("📱 Открыть кабинет", web_app=types.WebAppInfo(url))
     edit(call, "📱 Личный кабинет\n\nПодписка, срок, трафик и подключение в одном окне. Нажмите кнопку ниже.\n"
@@ -4175,6 +4166,9 @@ def open_app(call):
          KB(btn, HOME()))
 '''
 
+
+# ============================== API Mini App ==============================
+_MODULES["miniapp_api"] = '# -*- coding: utf-8 -*-\n"""HTTP API для Pila VPN Mini App. Telegram initData проверяется HMAC-подписью."""\nimport hashlib\nimport hmac\nimport json\nimport threading\nimport time\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\nfrom urllib.parse import parse_qsl, urlparse\n\nimport miniapp\nimport shop\nfrom app import ADMINS, TOKEN, B, KB, HOME, bot, conf, data, now, rate_ok, save, short, user_label\n\n_server = None\n_server_thread = None\n_order_lock = threading.RLock()\n\n\ndef _auth(raw):\n    if not raw or len(raw) > 8192:\n        return None\n    try:\n        fields = dict(parse_qsl(raw, keep_blank_values=True))\n        got = fields.pop("hash", "")\n        if not got:\n            return None\n        check = "\\n".join(f"{k}={v}" for k, v in sorted(fields.items()))\n        secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()\n        want = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()\n        if not hmac.compare_digest(want, got):\n            return None\n        auth_date = int(fields.get("auth_date", "0"))\n        if auth_date <= 0 or time.time() - auth_date > 86400 or auth_date - time.time() > 60:\n            return None\n        user = json.loads(fields.get("user", "{}"))\n        return int(user["id"])\n    except Exception:\n        return None\n\n\ndef _ticket_admin_notice(tid, uid, body):\n    tk = data["tickets"][tid]\n    title = {"conn": "Подключение", "pay": "Оплата", "sub": "Подписка", "other": "Другое"}.get(tk.get("topic", "other"), "Другое")\n    msg = f"🆘 Mini App · обращение #{tid} от {user_label(uid)} (id {uid})\\nТема: {title}\\n\\n{short(body, 900)}"\n    kb = KB([B("💬 Ответить", f"tk.reply:{tid}"), B("✅ Закрыть", f"tk.close:{tid}")], B("👤 Профиль", f"adm.u:{uid}"))\n    for admin in ADMINS:\n        try:\n            bot.send_message(admin, msg, reply_markup=kb)\n        except Exception:\n            pass\n\n\ndef _tickets(uid):\n    out = []\n    for tid, t in data["tickets"].items():\n        if int(t.get("uid", 0)) == uid:\n            out.append({"id": str(tid), "status": t.get("status", "closed"),\n                        "topic": t.get("topic", "other"), "t": t.get("t", 0),\n                        "last": t.get("last", t.get("t", 0)),\n                        "msgs": [{"from": m.get("from", "u"), "t": m.get("t", 0),\n                                  "text": str(m.get("text", ""))[:1600]} for m in t.get("msgs", [])[-100:] ]})\n    return sorted(out, key=lambda x: int(x["id"]), reverse=True)[:30]\n\n\nclass Handler(BaseHTTPRequestHandler):\n    server_version = "PilaMiniAPI/1.0"\n\n    def log_message(self, fmt, *args):\n        return\n\n    def _send(self, code, payload):\n        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()\n        self.send_response(code)\n        self.send_header("Content-Type", "application/json; charset=utf-8")\n        self.send_header("Content-Length", str(len(raw)))\n        self.send_header("Access-Control-Allow-Origin", "*")\n        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data")\n        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")\n        self.send_header("Cache-Control", "no-store")\n        self.end_headers()\n        self.wfile.write(raw)\n\n    def do_OPTIONS(self):\n        self._send(204, {})\n\n    def _uid(self):\n        return _auth(self.headers.get("X-Telegram-Init-Data", ""))\n\n    def _body(self):\n        size = int(self.headers.get("Content-Length", "0"))\n        if size < 0 or size > 12000:\n            raise ValueError("Слишком большой запрос")\n        return json.loads(self.rfile.read(size).decode("utf-8") or "{}")\n\n    def do_GET(self):\n        path = urlparse(self.path).path\n        if path == "/api/health":\n            return self._send(200, {"ok": True})\n        uid = self._uid()\n        if uid is None:\n            return self._send(401, {"error": "Откройте Mini App через Telegram"})\n        if path == "/api/me":\n            try:\n                return self._send(200, miniapp.build_payload(uid))\n            except Exception:\n                return self._send(503, {"error": "Не удалось загрузить кабинет"})\n        if path == "/api/tickets":\n            return self._send(200, {"tickets": _tickets(uid)})\n        return self._send(404, {"error": "Не найдено"})\n\n    def do_POST(self):\n        uid = self._uid()\n        if uid is None:\n            return self._send(401, {"error": "Не удалось подтвердить Telegram-пользователя"})\n        try:\n            body = self._body()\n        except Exception:\n            return self._send(400, {"error": "Некорректный запрос"})\n        path = urlparse(self.path).path\n        if path == "/api/buy":\n            key = str(body.get("key", ""))[:40]\n            target = body.get("target", "new")\n            idem = str(body.get("request_id", ""))[:80]\n            t = shop.tariff(key)\n            if not t or not t.get("on", True) or t.get("hidden") or t.get("order") or t.get("topup"):\n                return self._send(400, {"error": "Этот тариф недоступен"})\n            if not shop.BALANCE_ONLY:\n                bot.send_message(uid, "🛒 Продолжите оформление покупки в боте:",\n                                 reply_markup=KB(B("Выбрать способ оплаты", f"buy.m:{key}:{target}"), HOME()))\n                return self._send(409, {"error": "Для этого магазина оплата оформляется в чате бота", "open_bot": True})\n            if target != "new":\n                try:\n                    target = int(target)\n                except Exception:\n                    return self._send(400, {"error": "Неверная подписка"})\n                if target not in shop.user_subs(uid):\n                    return self._send(403, {"error": "Подписка не найдена"})\n            price = shop.price_rub(uid, key)\n            with _order_lock:\n                done = data["meta"].setdefault("miniapp_orders", {})\n                if idem and done.get(idem) == uid:\n                    return self._send(200, {"ok": True, "message": "Покупка уже принята", "data": miniapp.build_payload(uid)})\n                if not shop.spend_balance(uid, price):\n                    return self._send(402, {"error": "Недостаточно средств на балансе", "balance": shop.balance(uid), "price": price})\n                try:\n                    promo = shop.user_promo(uid)[0] if shop.discount(uid)[2] == "promo" else None\n                    shop.deliver(uid, key, target, "balance", price, promo)\n                    if idem:\n                        done[idem] = uid\n                        if len(done) > 500:\n                            for k in list(done)[:100]:\n                                done.pop(k, None)\n                    save()\n                except Exception:\n                    shop.add_balance(uid, price)\n                    raise\n            return self._send(200, {"ok": True, "message": "Заказ обработан", "data": miniapp.build_payload(uid)})\n\n        if path == "/api/topup":\n            try:\n                amount = int(body.get("amount", 0))\n            except Exception:\n                amount = 0\n            if not shop.TOPUP_MIN <= amount <= shop.TOPUP_MAX:\n                return self._send(400, {"error": f"Сумма должна быть от {shop.TOPUP_MIN} до {shop.TOPUP_MAX} ₽"})\n            key = f"bal{amount}"\n            bot.send_message(uid, f"💰 Пополнение баланса на {amount} ₽. Выберите способ оплаты:",\n                             reply_markup=KB(B("💳 Перейти к оплате", f"buy.m:{key}:new"), HOME()))\n            return self._send(200, {"ok": True, "open_bot": True, "message": "В боте подготовлено пополнение"})\n\n        if path == "/api/tickets":\n            body_text = str(body.get("text", "")).strip()[:1500]\n            topic = str(body.get("topic", "other"))\n            if topic not in ("conn", "pay", "sub", "other") or not body_text:\n                return self._send(400, {"error": "Напишите сообщение и выберите тему"})\n            if not rate_ok(("miniapp_ticket", uid), 8, 600):\n                return self._send(429, {"error": "Слишком часто. Попробуйте позже"})\n            tid = next((k for k, t in data["tickets"].items() if int(t.get("uid", 0)) == uid and t.get("status") == "open"), None)\n            if tid is None:\n                tid = str(max([int(k) for k in data["tickets"]] or [0]) + 1)\n                data["tickets"][tid] = {"uid": uid, "status": "open", "t": now(), "msgs": [], "topic": topic}\n            t = data["tickets"][tid]\n            t["msgs"].append({"from": "u", "t": now(), "text": short(body_text, 1500)})\n            t["last"] = now()\n            save()\n            _ticket_admin_notice(tid, uid, body_text)\n            return self._send(200, {"ok": True, "ticket_id": tid, "tickets": _tickets(uid)})\n\n        parts = path.strip("/").split("/")\n        if len(parts) == 4 and parts[:2] == ["api", "tickets"] and parts[3] == "messages":\n            tid = parts[2]\n            t = data["tickets"].get(tid)\n            body_text = str(body.get("text", "")).strip()[:1500]\n            if not t or int(t.get("uid", 0)) != uid:\n                return self._send(404, {"error": "Обращение не найдено"})\n            if t.get("status") != "open":\n                return self._send(409, {"error": "Обращение закрыто. Создайте новое"})\n            if not body_text:\n                return self._send(400, {"error": "Сообщение пустое"})\n            if not rate_ok(("miniapp_ticket", uid), 8, 600):\n                return self._send(429, {"error": "Слишком часто. Попробуйте позже"})\n            t["msgs"].append({"from": "u", "t": now(), "text": short(body_text, 1500)})\n            t["last"] = now()\n            save()\n            _ticket_admin_notice(tid, uid, body_text)\n            return self._send(200, {"ok": True, "tickets": _tickets(uid)})\n        return self._send(404, {"error": "Не найдено"})\n\n\ndef start():\n    global _server, _server_thread\n    if _server is not None:\n        return\n    host = str(conf("MINIAPP_API_HOST", "127.0.0.1"))\n    port = int(conf("MINIAPP_API_PORT", 8787))\n    _server = ThreadingHTTPServer((host, port), Handler)\n    _server.daemon_threads = True\n    _server_thread = threading.Thread(target=_server.serve_forever, name="miniapp-api", daemon=True)\n    _server_thread.start()\n    from app import log\n    log.info("Mini App API listening on %s:%s", host, port)\n'
 
 # ============================== модуль giveaway ==============================
 _MODULES["giveaway"] = r'''
@@ -4389,7 +4383,6 @@ _MODULES["user"] = r'''
 """Часть для пользователей: меню, подписки, пробный период, коды, рефералы, FAQ, инструкции, поддержка."""
 import io
 import time
-from types import SimpleNamespace
 
 import ai
 import giveaway
@@ -4400,7 +4393,7 @@ from app import (
     is_member,
     ADMINS, BACK, BRAND, B, HOME, KB, support_contact, custom_rows, answer, ask, bot, cb, cmd, conf, data, dt, edit, event, faq_items,
     is_admin, mark_dirty, notify_admins, now, rate_ok, register_user, rub, safe_send, save, send, send_doc, setting,
-    short, step, text, user_label, paint, send_banner, screen_ctx, channel_url, rich_on, rich_send, rich_show, ROUTES, log,
+    short, step, text, user_label, paint, send_banner, screen_ctx, channel_url, rich_on, rich_send, rich_show,
 )
 
 try:
@@ -4630,27 +4623,6 @@ def welcome_text(uid):
     return "\n".join(lines)
 
 
-# Переходы из Mini App: t.me/бот?start=go_<код> открывает нужный экран бота (оплата и покупка остаются в боте).
-_GO = {"topup": "topup", "buy": "buy", "subs": "subs", "support": "support", "docs": "docs", "ref": "ref"}
-
-
-def open_deeplink(message, code):
-    route = _GO.get(code)
-    if code.startswith("top_") and code[4:].isdigit() and shop.TOPUP_MIN <= int(code[4:]) <= shop.TOPUP_MAX:
-        route = f"buy.m:bal{int(code[4:])}:new"
-    elif code.startswith("buyt_") and shop.tariff(code[5:]):
-        route = f"buy.t:{code[5:]}"
-    name, _, rest = (route or "").partition(":")
-    item = ROUTES.get(name)
-    if not item or item[1]:  # такого экрана нет или он только для админов
-        return False
-    sent = bot.send_message(message.chat.id, "⏳")
-    call = SimpleNamespace(id="0", data=route, from_user=message.from_user, message=sent, _answered=True)
-    with screen_ctx(name):
-        item[0](call, *(rest.split(":") if rest else []))
-    return True
-
-
 @cmd("start")
 def start(message):
     uid = message.from_user.id
@@ -4676,12 +4648,6 @@ def start(message):
         if setting("notify_users"):
             notify_admins(f"👤 Новый пользователь: {user_label(uid)} (id {uid}). Всего: {len(data['users'])}")
     bot.clear_step_handler_by_chat_id(message.chat.id)
-    if arg.startswith("go_"):
-        try:
-            if open_deeplink(message, arg[3:]):
-                return
-        except Exception as e:  # noqa: BLE001
-            log.warning("переход из Mini App: %r", e)
     send_menu(message.chat.id, uid)
 
 
@@ -11548,6 +11514,7 @@ import admin_marketing  # noqa: F401,E402
 import admin_system  # noqa: F401,E402
 import admin_users  # noqa: F401,E402
 import jobs  # noqa: E402
+import miniapp_api  # noqa: E402
 import panel  # noqa: E402
 import shop  # noqa: F401,E402
 import user  # noqa: E402
@@ -11599,6 +11566,7 @@ def startup():
 def main():
     startup()
     jobs.start_jobs()
+    miniapp_api.start()
     while True:
         try:
             try:
