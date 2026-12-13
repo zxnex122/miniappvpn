@@ -1,154 +1,43 @@
-// Mini App «Pila VPN». Данные (баланс, тарифы, подписки) бот передаёт в адресе, оплата и покупка остаются в боте.
+// Pila VPN Mini App. Укажи здесь публичный HTTPS-домен API своего VPS.
+const API_URL = "https://apisa.pilaguard.click"; // например https://api.example.ru, без /api
 const tg = window.Telegram && Telegram.WebApp;
 const $ = (s, r = document) => r.querySelector(s);
 const nf = new Intl.NumberFormat("ru-RU");
-const buzz = (k = "light") => { try { tg.HapticFeedback.impactOccurred(k); } catch (e) {} };
-const good = () => { try { tg.HapticFeedback.notificationOccurred("success"); } catch (e) {} };
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const buzz = () => { try { tg.HapticFeedback.impactOccurred("light"); } catch (_) {} };
+const good = () => { try { tg.HapticFeedback.notificationOccurred("success"); } catch (_) {} };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const PLAT = {ios:"iPhone",android:"Android",windows:"Windows",macos:"macOS"};
+const APPS = {Happ:"https://www.happ.su",v2RayTun:"https://v2raytun.com",Hiddify:"https://hiddify.com"};
+const CLIENTS = {ios:["Happ","v2RayTun","Hiddify"],android:["Happ","v2RayTun","Hiddify"],windows:["Happ","Hiddify"],macos:["Happ","Hiddify"]};
+const STEPS = ["Установите приложение из списка ниже.","Скопируйте ссылку подписки или нажмите кнопку импорта.","Если приложение не открылось: «+» → «Импорт из буфера обмена».","Выберите сервер и включите подключение."];
+let S=null, tab="home", subIdx=0, plat=({ios:"ios",android:"android",tdesktop:"windows",macos:"macos"}[tg&&tg.platform]||"android");
+let tickets=[], selectedTicket=null, topic="other", busy=false;
 
-const PLAT = { ios: "iPhone", android: "Android", windows: "Windows", macos: "macOS" };
-const APPS = { Happ: "https://www.happ.su", v2RayTun: "https://v2raytun.com", Hiddify: "https://hiddify.com" };
-const CLIENTS = { ios: ["Happ", "v2RayTun", "Hiddify"], android: ["Happ", "v2RayTun", "Hiddify"], windows: ["Happ", "Hiddify"], macos: ["Happ", "Hiddify"] };
-const STEPS = ["Установите приложение из списка ниже.", "Нажмите «Подключить в Happ» или «Подключить в Incy», либо скопируйте ссылку.", "Если приложение не открылось: «+» → «Импорт из буфера обмена».", "Выберите сервер и включите подключение."];
+function demo(){const t=Math.floor(Date.now()/1000);return {v:2,brand:"Pila VPN",t,bal:1101.5,top:{min:50,max:50000,amts:[100,200,500]},tariffs:[{k:"1m",n:"1 месяц",d:30,p:199,p0:199,s:100},{k:"3m",n:"3 месяца",d:90,p:499,p0:499,s:250}],subs:[{id:1,title:"№1",exp:t+25*86400,used:12.4,limit:0,link:"https://example.com/sub/demo"}]};}
+function decodePayload(){try{const d=new URLSearchParams(location.search).get("d");if(!d)return null;let b=d.replace(/-/g,"+").replace(/_/g,"/");b+="=".repeat((4-b.length%4)%4);return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b),c=>c.charCodeAt(0))));}catch(_){return null;}}
+function toast(msg){const el=$("#toast");el.textContent=msg;el.classList.add("on");clearTimeout(toast.h);toast.h=setTimeout(()=>el.classList.remove("on"),2200);}
+function rub(n){return `${nf.format(Math.round(Number(n)||0))} ₽`;}
+function api(path,body){if(!tg||!tg.initData)return Promise.reject(new Error("Откройте кабинет через Telegram-бота"));if(API_URL.includes("YOUR_API_DOMAIN"))return Promise.reject(new Error("Сначала укажите адрес API в app.js"));return fetch(API_URL.replace(/\/$/,"")+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},body:body?JSON.stringify(body):undefined,cache:"no-store"}).then(async r=>{const j=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(j.error||"Ошибка сервера");e.status=r.status;e.data=j;throw e;}return j;});}
+async function refresh(){try{S=await api("/api/me");render();}catch(e){if(!S)S=decodePayload();render();toast(e.message);}}
+function head(){const u=tg?.initDataUnsafe?.user||{},name=u.first_name||"Пользователь",av=u.photo_url?`style="background-image:url('${esc(u.photo_url)}')"`:"";return `<div class="top"><div class="logo">${esc(S?.brand||"Pila")} <b>VPN</b></div><div class="me">${esc(name)}<i ${av}>${u.photo_url?"":esc(name[0])}</i></div></div>`;}
+function getSub(){const s=S?.subs?.[subIdx];if(!s)return {st:"none"};const left=s.exp?s.exp-(S.t||Date.now()/1000):0;return {...s,st:!s.exp?"off":left>18250*86400?"life":left>0?"on":"off",days:Math.max(0,Math.floor(left/86400))};}
+const date=ts=>new Date(ts*1000).toLocaleDateString("ru-RU",{day:"2-digit",month:"long",year:"numeric"});
+function home(){const s=getSub(),lab={on:["Активна","on"],life:["Навсегда","on"],off:["Не активна","off"],none:["Не оформлена","off"]}[s.st];let rows=[`<div class="row"><span>Подписка</span><span class="pill ${lab[1]}">${lab[0]}</span></div>`];if(s.exp&&s.st!=="life")rows.push(`<div class="row"><span>Действует до</span><b>${date(s.exp)}</b></div>`);if(s.st==="on")rows.push(`<div class="row"><span>Осталось</span><b>${s.days} дн.</b></div>`);if(s.limit>0)rows.push(`<div class="row"><span>Трафик</span><b>${(+s.used||0).toFixed(1)} / ${s.limit} ГБ</b></div>`);else if(s.used)rows.push(`<div class="row"><span>Трафик</span><b>${(+s.used).toFixed(1)} ГБ</b></div>`);const bal=Number(S?.bal)||0;return head()+`<section class="card bal"><small>Баланс</small><div class="amt"><sup>₽</sup>${nf.format(Math.floor(bal))}<i>.${bal.toFixed(2).split(".")[1]}</i></div><button class="btn w" id="topup">Пополнить баланс</button></section><div class="tiles"><button class="tile" id="t-plans">Тарифы <span>›</span></button><button class="tile" id="t-link">Подключение <span>›</span></button><button class="tile" id="t-help">Поддержка <span>›</span></button></div><section class="card list">${rows.join("")}</section><button class="btn alt w" id="refresh">↻ Обновить данные</button>`;}
+function plans(){const items=(S?.tariffs||[]).map(t=>{const lack=(Number(S.bal)||0)<t.p?`<div class="note">Не хватает ${rub(t.p-S.bal)}. Пополните баланс.</div>`:"";return `<section class="card"><div class="plan"><div><h3>${esc(t.n)}</h3><span class="dim">${t.d?t.d+" дн.":"без срока"} · ${t.s} ⭐</span></div><div class="pr">${rub(t.p)}${t.p0>t.p?`<s>${rub(t.p0)}</s>`:""}</div></div>${lack}<button class="btn w" data-buy="${esc(t.k)}">Оплатить с баланса</button></section>`;}).join("");return head()+`<h2>Тарифы</h2><p class="muted" style="margin:0 2px 12px">Покупка спишет средства с внутреннего баланса.</p>${items||`<div class="empty card"><h3>Тарифов пока нет</h3></div>`}`;}
+function link(){const subs=S?.subs||[];if(!subs.length||!subs[subIdx]?.link)return head()+`<div class="empty card"><h3>Ссылки пока нет</h3>Оформите подписку, и она появится здесь.<button class="btn w" id="t-plans">Выбрать тариф</button></div>`;const s=subs[subIdx],pick=subs.length>1?`<div class="seg">${subs.map((x,i)=>`<button data-sub="${i}" class="${i===subIdx?"on":""}">${esc(x.title)}</button>`).join("")}</div>`:"";return head()+`<h2>Подключение</h2>${pick}<section class="card"><div class="link">${esc(s.link)}</div><div class="two"><button class="btn" data-open="happ">Подключить в Happ</button><button class="btn" data-open="v2raytun">Подключить в v2RayTun</button></div><button class="btn alt w" id="copy">Скопировать ссылку</button></section><div class="seg">${Object.keys(PLAT).map(k=>`<button data-plat="${k}" class="${k===plat?"on":""}">${PLAT[k]}</button>`).join("")}</div><section class="card"><ol>${STEPS.map(x=>`<li>${x}</li>`).join("")}</ol><div class="apps">${(CLIENTS[plat]||[]).map(n=>`<a href="${APPS[n]}" target="_blank" rel="noopener">${n}</a>`).join("")}</div></section>`;}
+function support(){const list=tickets.map(t=>`<button class="row tap" data-ticket="${esc(t.id)}"><span>Обращение #${esc(t.id)}<small class="muted"> · ${t.status==="open"?"открыто":"закрыто"}</small></span><b>›</b></button>`).join("");const t=tickets.find(x=>x.id===selectedTicket)||tickets[0];if(t)selectedTicket=t.id;const messages=t?(t.msgs||[]).map(m=>`<div class="msg ${m.from==="u"?"mine":""}">${esc(m.text)}<small>${m.from==="u"?"Вы":"Поддержка"} · ${m.t?new Date(m.t*1000).toLocaleString("ru-RU"):""}</small></div>`).join(""):"<p class=muted>Пока нет обращений. Напишите нам — ответ появится здесь.</p>";return head()+`<h2>Поддержка</h2><section class="card"><div class="row"><b>Ваши обращения</b><button class="btn alt" id="new-ticket">Новое</button></div>${list}</section>${t?`<section class="card"><div class="row"><b>Обращение #${esc(t.id)}</b><span class="pill ${t.status==="open"?"on":"off"}">${t.status==="open"?"Открыто":"Закрыто"}</span></div><div class="chat-list">${messages}</div>${t.status==="open"?`<div class="chat-compose"><textarea id="reply-text" placeholder="Сообщение поддержке…" maxlength="1500"></textarea><button class="btn" id="send-reply">➤</button></div>`:`<p class="muted">Обращение закрыто. Можно создать новое.</p>`}</section>`:""}<p class="muted">Ответы администратора из Telegram появятся здесь автоматически.</p>`;}
+function render(){if(!S){$("#view").innerHTML=`<div class="empty"><h3>Не удалось открыть кабинет</h3>Откройте Mini App через кнопку «Личный кабинет» в Telegram.</div>`;return;}$("#view").innerHTML=({home,plans,link,support})[tab]();document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.tab===tab));}
+function setTab(t){tab=t;buzz();render();if(t==="support")loadTickets();scrollTo(0,0);}
+function copy(text){const done=()=>{good();toast("Ссылка скопирована");};if(navigator.clipboard)navigator.clipboard.writeText(text).then(done,fallback);else fallback();function fallback(){const a=document.createElement("textarea");a.value=text;document.body.append(a);a.select();try{document.execCommand("copy");done();}catch(_){toast("Не получилось скопировать");}a.remove();}}
+function openBot(){if(S?.bot){const u="https://t.me/"+S.bot;if(tg)tg.openTelegramLink(u);else window.open(u,"_blank");}else toast("Откройте чат с ботом вручную");}
+function showTopup(){const t=S.top||{min:50,max:50000,amts:[100,200,300,500,1000]},sh=$("#sheet");sh.hidden=false;sh.innerHTML=`<div class="sh"><h2>Пополнение баланса</h2><input id="amt" inputmode="numeric" type="number" min="${t.min}" max="${t.max}" value="${t.amts?.[0]||100}"><div class="chips">${(t.amts||[]).map(a=>`<button data-amount="${a}">${a} ₽</button>`).join("")}</div><div class="dim">От ${t.min} до ${nf.format(t.max)} ₽. Счёт будет подготовлен в чате бота.</div><button class="btn w" id="pay-topup">Продолжить</button></div>`;sh.onclick=async e=>{if(e.target===sh){sh.hidden=true;return;}if(e.target.dataset.amount){$("#amt").value=e.target.dataset.amount;return;}if(e.target.id==="pay-topup"){const v=Number($("#amt").value);if(!Number.isInteger(v)||v<t.min||v>t.max)return toast(`Сумма от ${t.min} до ${t.max} ₽`);e.target.disabled=true;try{const r=await api("/api/topup",{amount:v});sh.hidden=true;toast(r.message);openBot();}catch(x){toast(x.message);e.target.disabled=false;}}};}
+async function buy(key,button){if(busy)return;busy=true;button.disabled=true;try{const r=await api("/api/buy",{key,target:"new",request_id:(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random())});S=r.data||await api("/api/me");good();toast(r.message||"Покупка обработана");tab="home";render();}catch(e){if(e.status===402){toast(e.message);showTopup();}else if(e.data?.open_bot){toast(e.message);openBot();}else toast(e.message);}finally{busy=false;button.disabled=false;}}
+async function loadTickets(){try{const r=await api("/api/tickets");tickets=r.tickets||[];if(!selectedTicket&&tickets.length)selectedTicket=tickets[0].id;render();}catch(e){toast(e.message);}}
+async function sendTicket(text,topicCode){const r=await api("/api/tickets",{text,topic:topicCode});tickets=r.tickets||[];selectedTicket=r.ticket_id;render();good();}
+async function sendReply(){const input=$("#reply-text"),text=input?.value.trim(),t=tickets.find(x=>x.id===selectedTicket);if(!text||!t)return;const btn=$("#send-reply");btn.disabled=true;try{const r=await api(`/api/tickets/${encodeURIComponent(t.id)}/messages`,{text});tickets=r.tickets||tickets;render();}catch(e){toast(e.message);}finally{if(btn.isConnected)btn.disabled=false;}}
+async function poll(){if(tab!=="support")return;try{const r=await api("/api/tickets");tickets=r.tickets||[];if(!selectedTicket&&tickets.length)selectedTicket=tickets[0].id;render();}catch(_){}}
+function newTicket(){const sh=$("#sheet");sh.hidden=false;topic="other";sh.innerHTML=`<div class="sh"><h2>Новое обращение</h2><div class="topic"><button data-topic="conn">Подключение</button><button data-topic="pay">Оплата</button><button data-topic="sub">Подписка</button><button data-topic="other" class="on">Другое</button></div><textarea id="new-text" placeholder="Опишите вопрос…" maxlength="1500" style="width:100%;min-height:100px;background:var(--bg);border:1px solid var(--line);border-radius:14px;color:var(--tx);padding:12px"></textarea><button class="btn w" id="send-new">Отправить</button></div>`;sh.onclick=async e=>{if(e.target===sh){sh.hidden=true;return;}if(e.target.dataset.topic){topic=e.target.dataset.topic;sh.querySelectorAll("[data-topic]").forEach(b=>b.classList.toggle("on",b===e.target));}if(e.target.id==="send-new"){const txt=$("#new-text").value.trim();if(!txt)return toast("Напишите сообщение");e.target.disabled=true;try{await sendTicket(txt,topic);sh.hidden=true;}catch(x){toast(x.message);e.target.disabled=false;}}};}
 
-function load() {
-  const q = new URLSearchParams(location.search);
-  if (q.get("demo")) return demo();
-  try {
-    let b = q.get("d").replace(/-/g, "+").replace(/_/g, "/");
-    b += "=".repeat((4 - (b.length % 4)) % 4);
-    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b), c => c.charCodeAt(0))));
-  } catch (e) { return null; }
-}
-function demo() {
-  const t = Math.floor(Date.now() / 1000);
-  return { v: 2, brand: "Pila VPN", support: "@support", t, bot: "your_bot", bal: 1101.5, top: { min: 50, max: 50000, amts: [100, 200, 500, 700] },
-    tariffs: [{ k: "1m", n: "1 месяц", d: 30, p: 99, p0: 99, s: 50 }, { k: "2m", n: "2 месяца", d: 60, p: 170, p0: 170, s: 190 }, { k: "life", n: "Навсегда", d: 0, p: 700, p0: 700, s: 350 }],
-    subs: [{ id: 1, title: "№1", exp: t + 389 * 86400, used: 12.4, limit: 0, link: "https://example.com/sub/demo" }] };
-}
-
-const S = load();
-let tab = "home", subIdx = 0;
-let plat = { ios: "ios", android: "android", tdesktop: "windows", macos: "macos" }[tg && tg.platform] || "android";
-
-function go(code) {  // открыть нужный экран бота: t.me/бот?start=go_<код>
-  buzz();
-  const url = `https://t.me/${S.bot}?start=go_${code}`;
-  if (tg) { tg.openTelegramLink(url); setTimeout(() => tg.close(), 350); } else window.open(url, "_blank");
-}
-function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.classList.add("on");
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 1800);
-}
-function sub() {
-  const s = (S.subs || [])[subIdx] || null;
-  if (!s) return { st: "none" };
-  const left = s.exp ? s.exp - S.t : 0;
-  const st = !s.exp ? "off" : left > 18250 * 86400 ? "life" : left > 0 ? "on" : "off";
-  return { ...s, st, days: Math.max(0, Math.floor(left / 86400)) };
-}
-const date = ts => new Date(ts * 1000).toLocaleDateString("ru-RU", { day: "2-digit", month: "long", year: "numeric" });
-const rub = n => `${nf.format(Math.round(n))} ₽`;
-
-function head() {
-  const u = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
-  const name = u.first_name || "Гость";
-  const av = u.photo_url ? `style="background-image:url('${esc(u.photo_url)}')"` : "";
-  return `<div class="top"><div class="logo">${esc(S.brand || "Pila")} <b>VPN</b></div><div class="me">${esc(name)}<i ${av}>${u.photo_url ? "" : esc(name[0])}</i></div></div>`;
-}
-
-function home() {
-  const [int, dec] = S.bal.toFixed(2).split(".");
-  const s = sub();
-  const lab = { on: ["Активна", "on"], life: ["Навсегда", "on"], off: ["Не активна", "off"], none: ["Не оформлена", "off"] }[s.st];
-  const rows = [`<div class="row"><span>Подписка</span><span class="pill ${lab[1]}">${lab[0]}</span></div>`];
-  if (s.exp && s.st !== "life") rows.push(`<div class="row"><span>Действует до</span><b>${date(s.exp)}</b></div>`);
-  if (s.st === "on") rows.push(`<div class="row"><span>Осталось</span><b>${s.days} дн.</b></div>`);
-  if (s.limit > 0) rows.push(`<div class="row"><span>Трафик</span><b>${(+s.used || 0).toFixed(1)} / ${s.limit} ГБ</b></div>`);
-  else if (s.used) rows.push(`<div class="row"><span>Трафик</span><b>${(+s.used).toFixed(1)} ГБ</b></div>`);
-  return head() + `<section class="card bal"><small>Баланс</small><div class="amt"><sup>₽</sup>${nf.format(+int)}<i>.${dec}</i></div></section>
-  <div class="tiles">
-    <button class="tile" id="t-top"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Пополнить</span></button>
-    <button class="tile" id="t-plans"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Тарифы</span></button>
-    <button class="tile" id="t-help"><svg viewBox="0 0 24 24"><path d="M5 5h14v10H9l-4 4z"/></svg><span>Поддержка</span></button>
-  </div><section class="card list">${rows.join("")}</section>`;
-}
-
-function plans() {
-  const items = (S.tariffs || []).map(t => {
-    const lack = S.bal < t.p ? `<div class="note">Не хватает ${rub(t.p - S.bal)}. Сначала пополните баланс.</div>` : "";
-    const old = t.p0 > t.p ? `<s>${rub(t.p0)}</s>` : "";
-    return `<section class="card"><div class="plan"><div><h3>${esc(t.n)}</h3><span class="dim">${t.d ? t.d + " дн." : "без срока"} · ${t.s} ⭐</span></div>
-      <div class="pr">${rub(t.p)}${old}</div></div>${lack}<button class="btn w" data-buy="${esc(t.k)}">Оформить</button></section>`;
-  }).join("");
-  return head() + `<h2>Тарифы</h2>` + (items || `<div class="empty"><h3>Тарифов пока нет</h3>Загляните позже.</div>`);
-}
-
-function link() {
-  const subs = S.subs || [];
-  if (!subs.length || !subs[subIdx].link) return head() + `<div class="empty card"><h3>Ссылки пока нет</h3>Оформите подписку, и она появится здесь.<button class="btn w" id="t-plans">Выбрать тариф</button></div>`;
-  const s = subs[subIdx];
-  const pick = subs.length > 1 ? `<div class="seg">${subs.map((x, i) => `<button data-sub="${i}" class="${i === subIdx ? "on" : ""}">${esc(x.title)}</button>`).join("")}</div>` : "";
-  const seg = `<div class="seg">${Object.keys(PLAT).map(k => `<button data-plat="${k}" class="${k === plat ? "on" : ""}">${PLAT[k]}</button>`).join("")}</div>`;
-  return head() + `<h2>Подключение</h2>${pick}<section class="card"><div class="link">${esc(s.link)}</div>
-    <div class="two"><button class="btn" data-open="happ://add/${esc(s.link)}">Подключить в Happ</button><button class="btn" data-open="incy://add/${esc(s.link)}">Подключить в Incy</button></div>
-    <button class="btn alt w" id="copy">Скопировать ссылку</button></section>
-    ${seg}<section class="card"><ol>${STEPS.map(x => `<li>${x}</li>`).join("")}</ol>
-    <div class="apps">${CLIENTS[plat].map(n => `<a href="${APPS[n]}" target="_blank">${n}</a>`).join("")}</div></section>`;
-}
-
-function topup() {
-  const t = S.top || { min: 50, max: 50000, amts: [100, 200, 500, 700] };
-  let amt = t.amts[1] || t.amts[0] || 100;
-  const sh = $("#sheet");
-  sh.hidden = false;
-  sh.innerHTML = `<div class="sh"><h2>Пополнение баланса</h2><input id="amt" inputmode="numeric" value="${amt}"><div class="chips">${t.amts.map(a => `<button data-a="${a}">${a} ₽</button>`).join("")}</div>
-    <div class="dim">От ${t.min} до ${nf.format(t.max)} ₽. Способ оплаты выберете в боте.</div><button class="btn w" id="pay">Перейти к оплате</button></div>`;
-  const inp = $("#amt");
-  sh.onclick = e => {
-    if (e.target === sh) sh.hidden = true;
-    const a = e.target.dataset.a; if (a) { inp.value = a; buzz(); }
-    if (e.target.id === "pay") {
-      const v = parseInt(inp.value, 10);
-      if (!(v >= t.min && v <= t.max)) { try { tg.HapticFeedback.notificationOccurred("error"); } catch (x) {} return toast(`Сумма от ${t.min} до ${t.max} ₽`); }
-      go("top_" + v);
-    }
-  };
-}
-
-function copy(text) {
-  const done = () => { good(); toast("Ссылка скопирована"); };
-  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => fallback());
-  else fallback();
-  function fallback() { const a = document.createElement("textarea"); a.value = text; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e) { toast("Не получилось скопировать"); } a.remove(); }
-}
-function openApp(url) {  // схема приложения; если не открылось, ссылка остаётся в буфере
-  copy((S.subs[subIdx] || {}).link || "");
-  try { tg.openLink(url); } catch (e) { location.href = url; }
-}
-
-function render() {
-  if (!S) { $("#view").innerHTML = `<div class="empty"><h3>Откройте кабинет из бота</h3>Нажмите «Личный кабинет» в меню бота.</div>`; return; }
-  $("#view").innerHTML = { home, plans, link }[tab]();
-  document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
-}
-function setTab(t) { tab = t; buzz(); render(); scrollTo(0, 0); }
-
-document.addEventListener("click", e => {
-  const b = e.target.closest("button"); if (!b) return;
-  if (b.dataset.tab) return setTab(b.dataset.tab);
-  if (b.id === "t-top") { buzz(); return topup(); }
-  if (b.id === "t-plans") return setTab("plans");
-  if (b.id === "t-help") {
-    const u = (S.support || "").replace(/^@/, ""); buzz();
-    return u ? (tg ? tg.openTelegramLink("https://t.me/" + u) : window.open("https://t.me/" + u)) : go("support");
-  }
-  if (b.dataset.buy) return go("buyt_" + b.dataset.buy);
-  if (b.dataset.sub) { subIdx = +b.dataset.sub; return render(); }
-  if (b.dataset.plat) { plat = b.dataset.plat; buzz(); return render(); }
-  if (b.id === "copy") return copy(S.subs[subIdx].link);
-  if (b.dataset.open) return openApp(b.dataset.open);
-});
-
-if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#161618"); tg.setBackgroundColor("#161618"); tg.disableVerticalSwipes(); } catch (e) {} }
-render();
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.tab)return setTab(b.dataset.tab);if(b.id==="t-plans")return setTab("plans");if(b.id==="t-link")return setTab("link");if(b.id==="t-help")return setTab("support");if(b.id==="topup")return showTopup();if(b.id==="refresh")return refresh();if(b.dataset.buy)return buy(b.dataset.buy,b);if(b.dataset.sub!==undefined){subIdx=Number(b.dataset.sub);return render();}if(b.dataset.plat){plat=b.dataset.plat;return render();}if(b.id==="copy")return copy(S.subs[subIdx].link);if(b.dataset.open){const s=S.subs[subIdx]?.link||"";copy(s);const u=b.dataset.open==="happ"?`happ://add/${s}`:`v2raytun://add/${s}`;try{tg.openLink(u);}catch(_){location.href=u;}return;}if(b.id==="new-ticket")return newTicket();if(b.dataset.ticket){selectedTicket=b.dataset.ticket;return render();}if(b.id==="send-reply")return sendReply();});
+if(tg){tg.ready();tg.expand();try{tg.setHeaderColor("#161618");tg.setBackgroundColor("#161618");tg.disableVerticalSwipes();}catch(_){}}
+S=new URLSearchParams(location.search).has("demo")?demo():decodePayload();render();if(tg?.initData&&!new URLSearchParams(location.search).has("demo")){refresh();setInterval(poll,4000);}
